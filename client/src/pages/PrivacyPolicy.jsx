@@ -12,7 +12,7 @@ const PrivacyPolicy = () => (
     <p>When you register, Mingo stores your name, email address, optional phone number, and a securely hashed password. Mingo sends a one-time verification code to your email; only a hash of the code is stored, for up to 10 minutes. If you choose to use them, Mingo also stores your profile photo, messages and message attachments, friend requests, group chats, stories, saved Instagram Reel links, study notes, and private memory items.</p>
 
     <h2>Information created while you use Mingo</h2>
-    <p>Mingo processes sign-in sessions, message delivery and read state, online and last-seen status, and activity-sharing status so chat and shared features work. Live presence, calls, games, and listening-room synchronization may be relayed through the Mingo server. They are not end-to-end encrypted.</p>
+    <p>Mingo processes sign-in sessions, message delivery and read state, online and last-seen status, and activity-sharing status so chat and shared features work. Live presence, calls, and listening-room synchronization may be relayed through the Mingo server. They are not end-to-end encrypted.</p>
 
     <h2>How information is used</h2>
     <p>Account information is used to provide chat, contacts, profiles, groups, media sharing, notifications, study tools, and shared activities. Account data and uploaded files are stored by Mingo’s hosting and database providers (Render and MongoDB Atlas).</p>
