@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FiBookOpen, FiExternalLink, FiHeadphones, FiHeart, FiMessageCircle, FiMusic, FiPlus, FiSend, FiInstagram, FiTrash2, FiSearch, FiPlay, FiShuffle, FiArrowUpRight } from "react-icons/fi";
-import api, { assetUrl } from "../config/api";
+import api, { assetUrl, backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
 
@@ -54,6 +54,7 @@ function Study({ user }) {
   const [notes, setNotes] = useState([]);
   const [chat, setChat] = useState([{ role: "assistant", content: "Hi! I can explain a topic, make revision notes, or quiz you. What are you studying?" }]);
   const [draft, setDraft] = useState("");
+  const [studyMode, setStudyMode] = useState("ask");
   const [busy, setBusy] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [aiAvailable, setAiAvailable] = useState(null);
@@ -90,15 +91,39 @@ function Study({ user }) {
     return () => { active = false; };
   }, [key]);
   useEffect(() => { api.get("/study/status").then(({ data }) => { setAiAvailable(Boolean(data.data?.enabled)); setAiProvider(data.data?.provider || "gemini"); }).catch(() => setAiAvailable(null)); }, []);
-  const ask = async (event) => {
-    event.preventDefault();
-    const question = draft.trim(); if (!question || busy) return;
-    const history = chat.slice(-8);
-    setChat((list) => [...list, { role: "user", content: question }]); setDraft(""); setBusy(true);
-    try { const { data } = await api.post("/study/ask", { question, history }); setChat((list) => [...list, { role: "assistant", content: data.data.answer }]); }
-    catch (error) { const message = error.response?.data?.message || "Couldn't reach Study Buddy. Try again."; toast.error(message); setChat((list) => [...list, { role: "assistant", content: message }]); }
-    finally { setBusy(false); }
+  const askQuestion = async (question, mode = studyMode) => {
+    if (!question || busy) return;
+    const history = chat.slice(-4);
+    setChat((list) => [...list, { role: "user", content: question }, { role: "assistant", content: "" }]); setDraft(""); setBusy(true);
+    try {
+      const response = await fetch(`${backendUrl}/study/ask/stream`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify({ question, history, mode }) });
+      if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload.message || "Couldn't reach Study Buddy. Try again."); }
+      const reader = response.body?.getReader(); if (!reader) throw new Error("Streaming is unavailable in this browser. Refresh and try again.");
+      const decoder = new TextDecoder(); let buffer = ""; let answer = "";
+      const consume = (block) => {
+        const event = block.split(/\r?\n/).find((line) => line.startsWith("event:"))?.slice(6).trim();
+        const data = block.split(/\r?\n/).find((line) => line.startsWith("data:"))?.slice(5).trim();
+        if (!data) return;
+        const payload = JSON.parse(data);
+        if (event === "delta" && payload.text) { answer += payload.text; setChat((list) => { const next = [...list]; const last = next[next.length - 1]; if (last?.role === "assistant") next[next.length - 1] = { ...last, content: answer }; return next; }); }
+        if (event === "error") throw new Error(payload.message || "The answer was interrupted. Try again.");
+        if (event === "done" && !answer) answer = "I couldn't form an answer just now. Try asking another way.";
+      };
+      while (true) {
+        const { done, value } = await reader.read(); buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const blocks = buffer.split(/\r?\n\r?\n/); buffer = blocks.pop() || ""; blocks.forEach(consume);
+        if (done) break;
+      }
+      if (buffer.trim()) consume(buffer);
+      if (!answer) answer = "I couldn't form an answer just now. Try asking another way.";
+      setChat((list) => { const next = [...list]; const last = next[next.length - 1]; if (last?.role === "assistant" && !last.content) next[next.length - 1] = { ...last, content: answer }; return next; });
+    } catch (error) {
+      const message = error.message || "Couldn't reach Study Buddy. Try again."; toast.error(message);
+      setChat((list) => { const next = [...list]; const last = next[next.length - 1]; if (last?.role === "assistant") next[next.length - 1] = { ...last, content: last.content || message }; return next; });
+    } finally { setBusy(false); }
   };
+  const ask = (event) => { event.preventDefault(); askQuestion(draft.trim()); };
+  const runStudyTool = (mode, question) => { setStudyMode(mode); askQuestion(question, mode); };
   const saveNote = async () => {
     if (!noteDraft.trim() || !noteTitle.trim()) return toast.error("Add a short title and your note.");
     try { const { data } = await api.post("/memory/notes", { title: noteTitle.trim(), text: noteDraft.trim() }); setNotes((list) => [data.data, ...list]); setNoteDraft(""); setNoteTitle(""); toast.success(memoryEnabled ? "Note saved and added to your private memory." : "Private note saved."); }
@@ -132,7 +157,7 @@ function Study({ user }) {
       {memoryEnabled && memoryItems.length > 0 && <div className="memory-saved-list"><strong>Your saved chat memories</strong>{memoryItems.map((item) => <article key={item._id}><div><span>{item.text}</span><small>{new Date(item.createdAt).toLocaleDateString()}</small></div><button type="button" onClick={() => removeMemory(item)} title="Remove memory"><FiTrash2/></button></article>)}</div>}
     </section>
     {aiAvailable === false && <div className="ai-setup-banner"><div><strong>One quick setup step to turn on Study Buddy</strong><span>Create a Gemini API key, then save it in Render as GEMINI_API_KEY. Keep the key private; don’t paste it into chat or the app.</span></div><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">Get free-tier key ↗</a></div>}{aiAvailable === true && <div className="ai-ready-banner">Study Buddy is connected. Ask away ✨</div>}
-    <div className="study-layout"><section className="study-chat"><div className="study-chat-title"><FiMessageCircle/> Study Buddy <span>{aiAvailable === true ? "AI ready" : aiAvailable === false ? "Needs API" : "…"}</span></div><div className="study-suggestions"><span>Try:</span>{["Explain my notes simply", "Make revision notes from my notes", "Quiz me from my notes"].map((prompt) => <button type="button" key={prompt} onClick={() => setDraft(prompt)}>{prompt}</button>)}</div><div className="study-messages">{chat.map((item, index) => <div key={index} className={`study-message ${item.role}`}>{item.content}</div>)}{busy && <div className="study-message assistant study-thinking"><i/><i/><i/> Thinking through it…</div>}</div><form className="study-compose" onSubmit={ask}><input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Ask about a topic or your saved notes…" maxLength={4000}/><button disabled={busy || !draft.trim()} aria-label="Send question"><FiSend/></button></form></section><section className="notes-panel"><div className="study-chat-title"><FiBookOpen/> My notes <span>{notes.length}</span></div><p className="notes-ai-hint">Study Buddy can use your saved notes when you ask it a question.</p><input className="memory-note-title" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} placeholder="Note title, e.g. Biology revision" maxLength={120}/><textarea value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} placeholder="Write or paste a note to keep…" maxLength={5000}/><button className="feature-primary" onClick={saveNote}><FiPlus/> Save private note</button><div className="saved-notes">{notes.map((note) => <article key={note._id}><time>{new Date(note.updatedAt || note.createdAt).toLocaleDateString()}</time><strong>{note.title}</strong><p>{note.text}</p><button onClick={() => removeNote(note)}>Delete</button></article>)}</div></section></div><p className="feature-footnote">When you ask Study Buddy, your question and any saved notes it uses are sent to {aiProvider === "gemini" ? "Google Gemini. Its free tier has usage limits and may use prompts to improve Google's products." : "OpenAI. API usage may incur charges."} AI responses can be wrong; check important facts.</p></div>;
+    <div className="study-layout"><section className="study-chat"><div className="study-chat-title"><FiMessageCircle/> Study Buddy <span>{aiAvailable === true ? "AI ready · live answers" : aiAvailable === false ? "Needs API" : "…"}</span></div><div className="study-tools" aria-label="Quick study tools">{[["explain", "Explain simply", "Explain my latest study note in simple language."], ["quiz", "Quiz me", "Quiz me on my study notes with 5 questions and an answer key at the end."], ["revision", "Revision sheet", "Make a compact revision sheet from my study notes."], ["plan", "Study plan", "Make a realistic 30-minute study plan for my latest study topic."]].map(([mode, label, prompt]) => <button type="button" key={mode} disabled={busy} onClick={() => runStudyTool(mode, prompt)}>{label}</button>)}</div><div className="study-messages">{chat.map((item, index) => <div key={index} className={`study-message ${item.role}`}>{item.content}</div>)}{busy && !chat[chat.length - 1]?.content && <div className="study-message assistant study-thinking"><i/><i/><i/> Getting a quick answer…</div>}</div><form className="study-compose" onSubmit={ask}><input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Ask a question or choose a study tool…" maxLength={2000}/><button disabled={busy || !draft.trim()} aria-label="Send question"><FiSend/></button></form></section><section className="notes-panel"><div className="study-chat-title"><FiBookOpen/> My notes <span>{notes.length}</span></div><p className="notes-ai-hint">Study Buddy picks the notes most relevant to your question and streams its answer as it writes.</p><input className="memory-note-title" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} placeholder="Note title, e.g. Biology revision" maxLength={120}/><textarea value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} placeholder="Write or paste a note to keep…" maxLength={5000}/><button className="feature-primary" onClick={saveNote}><FiPlus/> Save private note</button><div className="saved-notes">{notes.map((note) => <article key={note._id}><time>{new Date(note.updatedAt || note.createdAt).toLocaleDateString()}</time><strong>{note.title}</strong><p>{note.text}</p><button onClick={() => removeNote(note)}>Delete</button></article>)}</div></section></div><p className="feature-footnote">When you ask Study Buddy, your question and any saved notes it uses are sent to {aiProvider === "gemini" ? "Google Gemini. Its free tier has usage limits and may use prompts to improve Google's products." : "OpenAI. API usage may incur charges."} AI responses can be wrong; check important facts.</p></div>;
 }
 
 function Stories({ user, selected }) {

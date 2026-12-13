@@ -616,11 +616,20 @@ app.post("/stories", requireAuth, asyncRoute(async (req, res) => {
 const studyProvider = () => (process.env.STUDY_AI_PROVIDER || "gemini").trim().toLowerCase() === "openai" ? "openai" : "gemini";
 const studyProviderKey = () => studyProvider() === "gemini" ? process.env.GEMINI_API_KEY : process.env.OPENAI_API_KEY;
 const geminiGenerateContent = async (model, apiKey, body) => {
-  const request = (modelId) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, { method: "POST", headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const request = (modelId) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, { method: "POST", headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   const response = await request(model);
-  if (response.status === 503 && model !== "gemini-3.6-flash") {
-    console.warn(`Gemini ${model} is busy; retrying with gemini-3.6-flash.`);
-    return request("gemini-3.6-flash");
+  if (response.status === 503 && model !== "gemini-3.5-flash-lite") {
+    console.warn(`Gemini ${model} is busy; retrying with gemini-3.5-flash-lite.`);
+    return request("gemini-3.5-flash-lite");
+  }
+  return response;
+};
+const geminiGenerateStream = async (model, apiKey, body) => {
+  const request = (modelId) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`, { method: "POST", headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  const response = await request(model);
+  if (response.status === 503 && model !== "gemini-3.5-flash-lite") {
+    console.warn(`Gemini ${model} is busy; retrying stream with gemini-3.5-flash-lite.`);
+    return request("gemini-3.5-flash-lite");
   }
   return response;
 };
@@ -742,46 +751,108 @@ app.post("/memory/compare", requireAuth, asyncRoute(async (req, res) => {
   const rank = (score) => sources.map((source) => ({ title: source.title, sourceType: source.sourceType, score: score(source) })).sort((a, b) => b.score - a.score).slice(0, 5);
   res.json({ success: true, data: { semantic: vector ? rank((source) => source.embedding?.length === vector.length ? cosineSimilarity(vector, source.embedding) : 0) : null, keyword: rank((source) => overlapScore(question, `${source.title} ${source.text}`)), semanticAvailable: Boolean(vector) } });
 }));
-app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
-  const useGemini = studyProvider() === "gemini";
-  const aiKey = studyProviderKey();
-  if (!aiKey) return fail(res, 503, useGemini ? "Study AI is set to the free Gemini provider. Add GEMINI_API_KEY in Render environment variables." : "Study AI is set to OpenAI. Add OPENAI_API_KEY in Render environment variables.");
-  const question = req.body.question?.trim();
-  const history = Array.isArray(req.body.history) ? req.body.history.slice(-8) : [];
-  if (!question || question.length > 4000) return fail(res, 400, "Enter a question under 4,000 characters.");
-  const notes = await StudyNote.find({ userId: req.user._id }).sort({ updatedAt: -1 }).limit(8).lean();
-  const noteContext = notes.length ? `\n\nThe user’s own saved study notes (use them when relevant):\n${notes.map((note, index) => `[${index + 1}] ${note.title}: ${note.text}`).join("\n\n").slice(0, 18000)}` : "";
-  const input = [...history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").map(({ role, content }) => ({ role, content: content.slice(0, 4000) })), { role: "user", content: `${question}${noteContext}` }];
-  let result;
-  try {
-    if (useGemini) {
-      const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-      result = await geminiGenerateContent(model, aiKey, { systemInstruction: { parts: [{ text: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise." }] }, contents: input.map(({ role, content }) => ({ role: role === "assistant" ? "model" : "user", parts: [{ text: content }] })), generationConfig: { maxOutputTokens: 600, thinkingConfig: { thinkingLevel: "low" } } });
-    } else {
-      result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${aiKey}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise.", input, max_output_tokens: 800 }) });
-    }
-  } catch (error) {
-    console.error("Study assistant network request failed", error.message);
-    return fail(res, 502, "Could not connect to the AI service. Try again in a moment.");
+const studyModeInstructions = {
+  explain: "Teach the concept in plain language, then give one concrete example and a one-line recap.",
+  quiz: "Create 5 short questions that test understanding. Put the answer key after a clear divider so the student can try first.",
+  revision: "Create a compact revision sheet with key ideas, definitions or formulas, then 3 quick self-check questions.",
+  plan: "Create a realistic 30-minute study plan with short timed steps, one break, and a final recall check.",
+  ask: "Answer the student's question clearly and concisely, showing steps when useful.",
+};
+const studyInstructions = (mode) => `You are Mingo Study Buddy, a helpful tutor for a school student. ${studyModeInstructions[mode] || studyModeInstructions.ask} Use the student's language when clear. Never pretend to have read notes that were not provided. Be accurate, encouraging, and concise.`;
+const prepareStudyContext = async (userId, question, history = []) => {
+  const notes = await StudyNote.find({ userId }).sort({ updatedAt: -1 }).limit(8).lean();
+  const rankedNotes = notes.map((note) => ({ ...note, score: overlapScore(question, `${note.title} ${note.text}`) })).sort((a, b) => b.score - a.score);
+  const matchingNotes = rankedNotes.filter((note) => note.score > 0.04).slice(0, 3);
+  const asksAboutNotes = /\b(notes?|my study|from my|latest study)\b/i.test(question);
+  const selectedNotes = (matchingNotes.length ? matchingNotes : asksAboutNotes ? notes.slice(0, 2) : []).map((note, index) => `[${index + 1}] ${note.title}: ${note.text.slice(0, 2400)}`);
+  const noteContext = selectedNotes.length ? `\n\nRelevant study notes:\n${selectedNotes.join("\n\n")}` : "";
+  const shortHistory = history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").slice(-4).map(({ role, content }) => ({ role, content: content.slice(-1200) }));
+  return { notes, input: [...shortHistory, { role: "user", content: `${question.slice(0, 2000)}${noteContext}` }] };
+};
+const studyModel = () => process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const studyGenerationConfig = (model, mode) => ({ maxOutputTokens: mode === "quiz" || mode === "revision" ? 700 : 500, thinkingConfig: { thinkingLevel: model.includes("flash-lite") ? "minimal" : "low" } });
+const studyErrorMessage = (status, useGemini, providerMessage = "") => {
+  if (status === 401) return "The AI key needs attention. Check the key in Render.";
+  if (status === 429) return useGemini ? "Gemini's free AI limit is temporarily reached. Try again later." : "The AI service is temporarily out of credits. Try again later.";
+  if (status === 400 && /model/i.test(providerMessage)) return useGemini ? "The configured Gemini model is unavailable. Check GEMINI_MODEL in Render." : "The configured AI model is unavailable. Check OPENAI_MODEL in Render.";
+  if (useGemini && [400, 403].includes(status)) return "Gemini rejected this request. Check the API key and free-tier access in Google AI Studio.";
+  return "Study AI could not answer right now. Try again in a moment.";
+};
+const sendStudyRequest = (question, input, mode, stream = false) => {
+  const useGemini = studyProvider() === "gemini"; const apiKey = studyProviderKey();
+  if (useGemini) {
+    const model = studyModel();
+    const body = { systemInstruction: { parts: [{ text: studyInstructions(mode) }] }, contents: input.map(({ role, content }) => ({ role: role === "assistant" ? "model" : "user", parts: [{ text: content }] })), generationConfig: studyGenerationConfig(model, mode) };
+    return stream ? geminiGenerateStream(model, apiKey, body) : geminiGenerateContent(model, apiKey, body);
   }
+  return fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: studyInstructions(mode), input: input.map((item) => ({ ...item, content: item.content.slice(0, 3200) })), max_output_tokens: mode === "quiz" || mode === "revision" ? 700 : 500, stream }), signal: AbortSignal.timeout(30000) });
+};
+const parseStudyRequest = (req, res) => {
+  const question = req.body.question?.trim();
+  if (!question || question.length > 2000) { fail(res, 400, "Enter a question under 2,000 characters."); return null; }
+  return { question, mode: Object.hasOwn(studyModeInstructions, req.body.mode) ? req.body.mode : "ask", history: Array.isArray(req.body.history) ? req.body.history : [] };
+};
+app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
+  const useGemini = studyProvider() === "gemini"; const aiKey = studyProviderKey();
+  if (!aiKey) return fail(res, 503, useGemini ? "Study AI is set to the free Gemini provider. Add GEMINI_API_KEY in Render environment variables." : "Study AI is set to OpenAI. Add OPENAI_API_KEY in Render environment variables.");
+  const request = parseStudyRequest(req, res); if (!request) return;
+  const { notes, input } = await prepareStudyContext(req.user._id, request.question, request.history);
+  let result;
+  try { result = await sendStudyRequest(request.question, input, request.mode); }
+  catch (error) { console.error("Study assistant network request failed", error.message); return fail(res, 502, "Could not connect to the AI service. Try again in a moment."); }
   const payload = await result.json().catch(() => ({}));
   if (!result.ok) {
     const providerMessage = payload.error?.message || payload.message;
     console.error("Study assistant request failed", providerMessage || result.status);
-    if (result.status === 401 || result.status === 429) {
-      const rankedNotes = notes.map((note) => ({ ...note, score: overlapScore(question, `${note.title} ${note.text}`) })).sort((a, b) => b.score - a.score).filter((note) => note.score > 0.08).slice(0, 3);
+    if ([401, 429].includes(result.status)) {
+      const rankedNotes = notes.map((note) => ({ ...note, score: overlapScore(request.question, `${note.title} ${note.text}`) })).sort((a, b) => b.score - a.score).filter((note) => note.score > 0.08).slice(0, 3);
       const issue = result.status === 401 ? "The AI key needs attention." : useGemini ? "The free AI quota is temporarily unavailable or has been reached." : "The AI service is temporarily unavailable or out of API credits.";
-      const answer = rankedNotes.length
-        ? `${issue} Here are the closest matches from your private saved notes:\n\n${rankedNotes.map((note, index) => `${index + 1}. ${note.title}\n${note.text.slice(0, 700)}`).join("\n\n")}\n\nTry asking again after the AI connection is available.`
-        : `${issue} I couldn't find a relevant saved note for this question. Check the API account’s usage and credits, or add a note here and ask me about it.`;
+      const answer = rankedNotes.length ? `${issue} Here are the closest matches from your private saved notes:\n\n${rankedNotes.map((note, index) => `${index + 1}. ${note.title}\n${note.text.slice(0, 700)}`).join("\n\n")}\n\nTry asking again after the AI connection is available.` : `${issue} I couldn't find a relevant saved note for this question. Try again later.`;
       return res.json({ success: true, data: { answer, fallback: true } });
     }
-    if (result.status === 400 && /model/i.test(providerMessage || "")) return fail(res, 503, useGemini ? "The configured Gemini model is unavailable. Check GEMINI_MODEL in Render → Environment." : "The configured AI model is unavailable. Check OPENAI_MODEL in Render → Environment.");
-    if (useGemini && [400, 403].includes(result.status)) return fail(res, 502, "Gemini rejected this request. Check the API key and free-tier access in Google AI Studio.");
-    return fail(res, 502, "Study AI could not answer right now. Check the AI setup and try again.");
+    return fail(res, result.status === 503 ? 503 : 502, studyErrorMessage(result.status, useGemini, providerMessage));
   }
   const answer = (useGemini ? payload.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("\n") : payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n"))?.trim();
   res.json({ success: true, data: { answer: answer || "I couldn't form an answer just now. Try asking another way." } });
+}));
+app.post("/study/ask/stream", requireAuth, asyncRoute(async (req, res) => {
+  const useGemini = studyProvider() === "gemini"; const aiKey = studyProviderKey();
+  if (!aiKey) return fail(res, 503, useGemini ? "Add GEMINI_API_KEY in Render environment variables." : "Add OPENAI_API_KEY in Render environment variables.");
+  const request = parseStudyRequest(req, res); if (!request) return;
+  const { input } = await prepareStudyContext(req.user._id, request.question, request.history);
+  let upstream;
+  try { upstream = await sendStudyRequest(request.question, input, request.mode, true); }
+  catch (error) { console.error("Study assistant stream request failed", error.message); return fail(res, 502, "Could not connect to the AI service. Try again in a moment."); }
+  if (!upstream.ok) {
+    const payload = await upstream.json().catch(() => ({}));
+    const message = studyErrorMessage(upstream.status, useGemini, payload.error?.message || payload.message || "");
+    console.error("Study assistant stream failed", upstream.status, payload.error?.message || "");
+    return fail(res, upstream.status === 503 ? 503 : 502, message);
+  }
+  res.status(200).set({ "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  res.flushHeaders?.();
+  const send = (event, data) => { if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  const decoder = new TextDecoder(); let buffer = ""; let streamedText = "";
+  try {
+    const reader = upstream.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read(); if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n"); buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        let payload; try { payload = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        const text = useGemini ? payload.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") : payload.type === "response.output_text.delta" ? payload.delta : "";
+        if (text) { streamedText += text; send("delta", { text }); }
+        if (payload.type === "response.failed") throw new Error(payload.response?.error?.message || "The AI stream ended unexpectedly.");
+      }
+    }
+    if (buffer.startsWith("data:")) {
+      try { const payload = JSON.parse(buffer.slice(5).trim()); const text = useGemini ? payload.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") : payload.type === "response.output_text.delta" ? payload.delta : ""; if (text) { streamedText += text; send("delta", { text }); } } catch { /* ignore final incomplete SSE event */ }
+    }
+    send("done", { empty: !streamedText });
+  } catch (error) { console.error("Study assistant stream reading failed", error.message); send("error", { message: "The answer was interrupted. Please try again." }); }
+  finally { res.end(); }
 }));
 app.get("/study/status", requireAuth, (_req, res) => res.json({ success: true, data: { enabled: Boolean(studyProviderKey()), provider: studyProvider() } }));
 
