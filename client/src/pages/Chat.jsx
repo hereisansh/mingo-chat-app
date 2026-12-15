@@ -78,7 +78,7 @@ export default function Chat() {
     if (!user) { navigate("/login", { replace: true }); return undefined; }
     setShareActivity(localStorage.getItem(`mingoShareActivity:${user._id}`) === "true");
     api.get("/memory/settings").then(({ data }) => setMemoryEnabled(Boolean(data.data?.enabled))).catch(() => {});
-    api.get("/memory/items").then(({ data }) => {
+    api.get("/memory/items", { params: { idsOnly: "true" } }).then(({ data }) => {
       const savedIds = (data.data || []).filter((item) => item.sourceType === "message").map((item) => String(item.sourceId));
       setSavedMemories(new Set(savedIds));
     }).catch(() => {});

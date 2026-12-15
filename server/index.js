@@ -37,6 +37,7 @@ const userSchema = new mongoose.Schema({
   memoryEnabled: { type: Boolean, default: false }, emailVerified: { type: Boolean, default: false },
   emailVerificationCodeHash: String, emailVerificationExpiresAt: Date, emailVerificationSentAt: Date, emailVerificationAttempts: { type: Number, default: 0 },
 }, { timestamps: true });
+userSchema.index({ following: 1 });
 const messageSchema = new mongoose.Schema({
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   receiverId: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, groupId: { type: mongoose.Schema.Types.ObjectId, ref: "Group" },
@@ -510,12 +511,25 @@ app.get("/user/follow-stats", requireAuth, asyncRoute(async (req, res) => {
 }));
 
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
-  const [accepted, followerCounts] = await Promise.all([FollowRequest.find({ status: "accepted", $or: [{ from: req.user._id }, { to: req.user._id }] }).select("from to").lean(), User.aggregate([{ $unwind: "$following" }, { $group: { _id: "$following", count: { $sum: 1 } } }])]);
+  const [accepted, incomingLegacy] = await Promise.all([
+    FollowRequest.find({ status: "accepted", $or: [{ from: req.user._id }, { to: req.user._id }] }).select("from to").lean(),
+    User.find({ following: req.user._id }).select("_id").lean(),
+  ]);
   const friendIds = new Set(accepted.map((item) => String(item.from) === String(req.user._id) ? String(item.to) : String(item.from)));
   (req.user.following || []).forEach((id) => friendIds.add(String(id)));
-  const incomingLegacy = await User.find({ following: req.user._id }).select("_id").lean(); incomingLegacy.forEach((item) => friendIds.add(String(item._id)));
+  incomingLegacy.forEach((item) => friendIds.add(String(item._id)));
   friendIds.delete(String(req.user._id));
-  const [allUsers, requests] = await Promise.all([User.find({ _id: { $in: [...friendIds] } }).select("fullName email avatar lastSeen following").lean(), FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean()]);
+  const friendObjectIds = [...friendIds].map((id) => new mongoose.Types.ObjectId(id));
+  const [allUsers, requests, followerCounts] = await Promise.all([
+    User.find({ _id: { $in: friendObjectIds } }).select("fullName email avatar lastSeen following").lean(),
+    FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean(),
+    friendObjectIds.length ? User.aggregate([
+      { $match: { following: { $in: friendObjectIds } } },
+      { $unwind: "$following" },
+      { $match: { following: { $in: friendObjectIds } } },
+      { $group: { _id: "$following", count: { $sum: 1 } } },
+    ]) : Promise.resolve([]),
+  ]);
   const followersById = new Map(followerCounts.map((item) => [String(item._id), item.count])); const requested = new Set(requests.map((item) => String(item.to)));
   const myFollowing = new Set((req.user.following || []).map(String));
   const ordered = allUsers
@@ -726,7 +740,8 @@ app.post("/memory/items", requireAuth, asyncRoute(async (req, res) => {
   res.status(201).json({ success: true, data: { _id: item._id, sourceType: item.sourceType, sourceId: item.sourceId, title: item.title, text: item.text, createdAt: item.createdAt } });
 }));
 app.get("/memory/items", requireAuth, asyncRoute(async (req, res) => {
-  const items = await MemoryItem.find({ userId: req.user._id }).sort({ updatedAt: -1 }).select("sourceType sourceId title text createdAt updatedAt").lean();
+  const fields = req.query.idsOnly === "true" ? "sourceType sourceId" : "sourceType sourceId title text createdAt updatedAt";
+  const items = await MemoryItem.find({ userId: req.user._id }).sort({ updatedAt: -1 }).select(fields).lean();
   res.json({ success: true, data: items });
 }));
 app.delete("/memory/items/:itemId", requireAuth, asyncRoute(async (req, res) => {
