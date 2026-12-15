@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FiBookOpen, FiExternalLink, FiHeadphones, FiHeart, FiMessageCircle, FiMusic, FiPlus, FiSend, FiInstagram, FiTrash2, FiSearch, FiPlay, FiShuffle, FiArrowUpRight } from "react-icons/fi";
+import { FiBookOpen, FiExternalLink, FiHeadphones, FiHeart, FiMessageCircle, FiMusic, FiPlus, FiSend, FiYoutube, FiSearch, FiPlay, FiShuffle, FiArrowUpRight } from "react-icons/fi";
 import api, { assetUrl, backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
@@ -16,37 +16,30 @@ const getVideoId = (raw = "") => {
 const themes = ["peach", "lavender", "ocean", "sunset"];
 function Reels() {
   const [items, setItems] = useState([]);
-  const [draft, setDraft] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState("#shorts");
+  const [loading, setLoading] = useState(false);
+  const [nextPageToken, setNextPageToken] = useState("");
+  const [pageLoading, setPageLoading] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { let active = true; api.get("/instagram/reels").then(({ data }) => { if (active) setItems(data.data || []); }).catch((err) => { if (active) setError(err.response?.data?.message || "Couldn't load your Instagram Reels."); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, []);
-  useEffect(() => {
-    if (!items.length) return;
-    const processEmbeds = () => window.instgrm?.Embeds?.process?.();
-    const script = document.getElementById("instagram-embed-script");
-    if (script) { if (window.instgrm) processEmbeds(); else script.addEventListener("load", processEmbeds, { once: true }); return; }
-    const embedScript = document.createElement("script"); embedScript.id = "instagram-embed-script"; embedScript.async = true; embedScript.src = "https://www.instagram.com/embed.js"; embedScript.onload = processEmbeds; document.body.appendChild(embedScript);
-  }, [items]);
-  const addReel = async (event) => {
-    event.preventDefault(); if (!draft.trim() || saving) return;
-    setSaving(true); setError("");
-    try { const { data } = await api.post("/instagram/reels", { url: draft.trim() }); setItems((current) => [data.data, ...current.filter((item) => item.shortcode !== data.data.shortcode)]); setDraft(""); }
-    catch (err) { const message = err.response?.data?.message || "Couldn't add this Reel."; setError(message); toast.error(message); }
-    finally { setSaving(false); }
+  const search = async (event, pageToken = "") => {
+    event?.preventDefault(); if (loading || pageLoading) return;
+    pageToken ? setPageLoading(true) : setLoading(true); setError("");
+    try {
+      const { data } = await api.get("/youtube/shorts/search", { params: { q: draft.trim() || "#shorts", ...(pageToken ? { pageToken } : {}) } });
+      setItems((current) => pageToken ? [...current, ...(data.data || [])] : (data.data || [])); setNextPageToken(data.nextPageToken || "");
+    } catch (err) { const message = err.response?.data?.message || "Couldn't search YouTube Shorts."; setError(message); toast.error(message); }
+    finally { setLoading(false); setPageLoading(false); }
   };
-  const removeReel = async (shortcode) => {
-    try { await api.delete(`/instagram/reels/${encodeURIComponent(shortcode)}`); setItems((current) => current.filter((item) => item.shortcode !== shortcode)); }
-    catch (err) { toast.error(err.response?.data?.message || "Couldn't remove this Reel."); }
-  };
-  const copyLink = async (url) => { try { await navigator.clipboard.writeText(url); toast.success("Instagram Reel link copied."); } catch { toast.error("Could not copy this link."); } };
-  return <div className="feature-page reels-page"><div className="feature-heading"><span className="feature-icon"><FiInstagram /></span><div><span className="eyebrow">A LITTLE SCROLL BREAK</span><h2>Instagram Reels</h2><p>Save public Instagram Reel links here and watch them inside Mingo.</p></div><a className="reel-explore-button" href="https://www.instagram.com/reels/" target="_blank" rel="noreferrer"><FiArrowUpRight/> Explore Instagram</a></div>
-    <form className="instagram-reel-add" onSubmit={addReel}><FiInstagram/><input type="url" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Paste a public Instagram Reel link" aria-label="Instagram Reel link" required/><button disabled={!draft.trim() || saving}><FiPlus/>{saving ? "Adding…" : "Add Reel"}</button></form>
-    <p className="instagram-reel-note">Only public Reels that allow embedding can play here. Your saved Reel links are private to your Mingo account.</p>
-    {error && <div className="feature-alert">{error}</div>}{loading && <div className="music-loading">Loading your Instagram Reels…</div>}
-    {!loading && !items.length && <div className="instagram-reel-empty"><FiInstagram/><strong>Your Reel feed is ready</strong><span>Paste a public Instagram Reel link above to add the first video.</span></div>}
-    <div className="reel-feed instagram-reel-feed">{items.map((item) => <article className="reel-card instagram-reel-card" key={item.shortcode}><blockquote className="instagram-media" data-instgrm-permalink={item.url} data-instgrm-version="14"><a href={item.url} target="_blank" rel="noreferrer">View this Reel on Instagram</a></blockquote><div className="instagram-reel-actions"><button type="button" onClick={() => copyLink(item.url)} aria-label="Copy Reel link"><FiExternalLink/><span>Share</span></button><button type="button" onClick={() => removeReel(item.shortcode)} aria-label="Remove Reel from your list"><FiTrash2/><span>Remove</span></button></div></article>)}</div>
-    <p className="feature-footnote">Instagram controls playback and availability. Private, removed, or embedding-disabled Reels may not load. Mingo stores the links, while Instagram serves the embedded video.</p></div>;
+  const chooseTopic = (topic) => { setDraft(topic); setItems([]); setNextPageToken(""); setTimeout(() => document.getElementById("shorts-search-form")?.requestSubmit(), 0); };
+  return <div className="feature-page reels-page shorts-page"><div className="feature-heading"><span className="feature-icon"><FiYoutube /></span><div><span className="eyebrow">A LITTLE SCROLL BREAK</span><h2>YouTube Shorts</h2><p>Search Shorts and watch them right here in Mingo.</p></div><a className="reel-explore-button" href="https://www.youtube.com/shorts" target="_blank" rel="noreferrer"><FiArrowUpRight/> YouTube Shorts</a></div>
+    <form id="shorts-search-form" className="instagram-reel-add shorts-search-form" onSubmit={(event) => search(event)}><FiSearch/><input type="search" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Search YouTube Shorts" aria-label="Search YouTube Shorts" maxLength={100} required/><button disabled={!draft.trim() || loading}><FiSearch/>{loading ? "Searching…" : "Search"}</button></form>
+    <div className="shorts-topics" aria-label="Popular Shorts searches">{["#shorts India", "Bollywood shorts", "comedy shorts", "study tips shorts", "gaming shorts"].map((topic) => <button type="button" key={topic} onClick={() => chooseTopic(topic)}>{topic}</button>)}</div>
+    <p className="instagram-reel-note">Videos play inside Mingo using YouTube’s player. Some videos may not allow embedding. Search and results are provided by YouTube.</p>
+    {error && <div className="feature-alert">{error}</div>}{loading && <div className="music-loading">Finding Shorts…</div>}
+    {!loading && !items.length && <div className="instagram-reel-empty"><FiYoutube/><strong>Find your next Short</strong><span>Search a topic above to load YouTube videos here.</span></div>}
+    <div className="reel-feed shorts-feed">{items.map((item) => <article className="reel-card youtube-short-card" key={item.id}><iframe src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.youtubeVideoId)}?playsinline=1&rel=0`} title={item.title} loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen/><div className="reel-caption"><strong>{item.title}</strong><span>{item.artist}</span><a href={item.link} target="_blank" rel="noreferrer"><FiExternalLink/> Open on YouTube</a></div></article>)}</div>
+    {nextPageToken && <button className="shorts-load-more" disabled={pageLoading} onClick={(event) => search(event, nextPageToken)}>{pageLoading ? "Loading…" : "Load more Shorts"}</button>}
+    <p className="feature-footnote">YouTube search labels videos under four minutes as “short”; the API does not guarantee that every result is an official Shorts post. The official YouTube player handles playback and creator availability.</p></div>;
 }
 
 function Study({ user }) {

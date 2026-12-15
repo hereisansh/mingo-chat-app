@@ -24,7 +24,7 @@ const relativeTime = (date) => {
   return days < 7 ? `${days}d ago` : new Date(date).toLocaleDateString();
 };
 const presenceText = (person) => person.online ? "online" : person.lastSeen ? `last seen ${relativeTime(person.lastSeen)}` : "offline";
-const activityLabels = { reels: "Watching Reels", music: "Listening to music", study: "Studying", stories: "Viewing Stories" };
+const activityLabels = { reels: "Watching YouTube Shorts", music: "Listening to music", study: "Studying", stories: "Viewing Stories" };
 
 export default function Chat() {
   const navigate = useNavigate();
@@ -257,7 +257,7 @@ export default function Chat() {
   return <main className="messenger-shell">
     <aside className={`people-panel ${!mobileList ? "mobile-hidden" : ""}`}>
       <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><ThemePicker compact/><NotificationCenter contacts={contacts} onOpenPerson={openContact}/><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
-      <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
+      <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Shorts"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
       <button className="profile-strip" onClick={() => navigate("/dashboard")}><div className="avatar avatar-self">{user?.avatar ? <img src={assetUrl(user.avatar)} alt=""/> : initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><span className="profile-open-hint">Profile ↗</span></button>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length + groups.length}</span></h1></div><div className="new-chat-actions"><button className="new-chat" onClick={() => setGroupOpen(true)} title="Create a group chat"><FiUsers /></button><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div></div>
       <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search friends or find someone new…" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>

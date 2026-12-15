@@ -43,7 +43,7 @@ export default function Home() {
     </section>
 
     <section className="home-reels-section" aria-labelledby="home-reels-title">
-      <div className="section-heading"><div><span className="home-kicker">YOUR NEXT SCROLL BREAK</span><h2 id="home-reels-title">A reel, a laugh, <em>another hello.</em></h2><p>Collect the clips that made you think of each other. Scroll them together whenever.</p></div><button className="section-link" onClick={() => openFeature("reels")}>Explore reels <FiArrowUpRight/></button></div>
+      <div className="section-heading"><div><span className="home-kicker">YOUR NEXT SCROLL BREAK</span><h2 id="home-reels-title">A Short, a laugh, <em>another hello.</em></h2><p>Find YouTube Shorts to watch right inside Mingo.</p></div><button className="section-link" onClick={() => openFeature("reels")}>Explore Shorts <FiArrowUpRight/></button></div>
       <div className="home-reel-grid">{reelPreviews.map((item) => <button key={item.id} className={`home-reel-card reel-${item.color}`} onClick={() => openFeature("reels")}><img src={`https://img.youtube.com/vi/${item.id}/hqdefault.jpg`} alt=""/><span className="home-reel-play"><FiPlay/></span><span className="home-reel-label">{item.label}</span><strong>{item.title}</strong><span className="reel-open"><FiVideo/> Watch in Mingo</span></button>)}</div>
     </section>
 

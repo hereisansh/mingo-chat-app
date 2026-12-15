@@ -277,6 +277,26 @@ app.get("/music/youtube/search", requireAuth, asyncRoute(async (req, res) => {
   }));
   res.json({ success: true, data: videos, nextPageToken: payload.nextPageToken || "" });
 }));
+app.get("/youtube/shorts/search", requireAuth, asyncRoute(async (req, res) => {
+  const query = String(req.query.q || "").trim().slice(0, 100);
+  if (!query) return res.json({ success: true, data: [], nextPageToken: "" });
+  const apiKey = process.env.YOUTUBE_API_KEY;
+  if (!apiKey) return fail(res, 503, "YouTube Shorts search needs YOUTUBE_API_KEY saved in Render environment variables.");
+  const params = new URLSearchParams({ part: "snippet", type: "video", videoDuration: "short", videoEmbeddable: "true", maxResults: "20", q: query, regionCode: "IN", relevanceLanguage: "hi", key: apiKey });
+  const pageToken = String(req.query.pageToken || "").slice(0, 200);
+  if (pageToken) params.set("pageToken", pageToken);
+  const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, { signal: AbortSignal.timeout(10000) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) return fail(res, response.status === 403 ? 503 : 502, response.status === 403 ? "YouTube Shorts search is unavailable. Check that YouTube Data API v3 is enabled and the Render key is valid." : "YouTube Shorts search is unavailable right now.");
+  const videos = (payload.items || []).filter((item) => item.id?.videoId).map((item) => ({
+    id: item.id.videoId, youtubeVideoId: item.id.videoId,
+    title: String(item.snippet?.title || "YouTube Short").slice(0, 180),
+    artist: String(item.snippet?.channelTitle || "YouTube creator").slice(0, 120),
+    artwork: item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || "",
+    link: `https://www.youtube.com/shorts/${item.id.videoId}`, provider: "youtube",
+  }));
+  res.json({ success: true, data: videos, nextPageToken: payload.nextPageToken || "" });
+}));
 const parseInstagramReel = (raw) => {
   try {
     const url = new URL(String(raw || "").trim());
